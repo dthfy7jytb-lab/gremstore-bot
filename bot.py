@@ -2,7 +2,7 @@ import os
 import json
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
 
 TOKEN = os.getenv("BOT_TOKEN")
 DATA_FILE = "products.json"
@@ -13,13 +13,13 @@ dp = Dispatcher()
 
 def load_products():
     if not os.path.exists(DATA_FILE):
-        return {}
+        return []
 
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
     except:
-        return {}
+        return []
 
 
 def save_products(products):
@@ -27,20 +27,29 @@ def save_products(products):
         json.dump(products, f, ensure_ascii=False, indent=2)
 
 
-def get_stock(text):
-    if not text:
-        return None
+def stock_text():
+    products = load_products()
 
-    text_lower = text.lower()
+    if not products:
+        return "📦 Сейчас товаров в наличии нет."
 
-    for line in text_lower.splitlines():
-        if "в наличии" in line:
-            numbers = "".join(c for c in line if c.isdigit())
+    text = "🛍 **GREMSTORE — наличие**\n\n"
 
-            if numbers:
-                return int(numbers)
+    for product in products:
+        name = product.get("name", "Без названия")
+        price = product.get("price", "Цена не указана")
+        size = product.get("size", "Размер не указан")
+        quantity = product.get("quantity", 0)
 
-    return None
+        if quantity > 0:
+            text += (
+                f"👕 **{name}**\n"
+                f"💰 Цена: {price} ₽\n"
+                f"📏 Размер: {size}\n"
+                f"📦 В наличии: {quantity} шт.\n\n"
+            )
+
+    return text
 
 
 @dp.message(Command("start"))
@@ -49,149 +58,86 @@ async def start(message: Message):
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📦 Актуальное наличие",
-                    callback_data="catalog"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🛒 Как заказать",
-                    callback_data="order"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="📞 Связаться с нами",
-                    callback_data="contact"
+                    text="📦 Посмотреть наличие",
+                    callback_data="stock"
                 )
             ]
         ]
     )
 
     await message.answer(
-        "🛍 <b>GREMSTORE</b>\n\n"
-        "Добро пожаловать!\n\n"
-        "Здесь можно посмотреть актуальное наличие товаров.",
-        reply_markup=keyboard,
-        parse_mode="HTML"
+        "👋 Добро пожаловать в GREMSTORE!\n\n"
+        "Нажми кнопку ниже, чтобы посмотреть актуальное наличие.",
+        reply_markup=keyboard
     )
 
 
-@dp.message(Command("catalog"))
-async def catalog_command(message: Message):
-    await show_catalog(message)
+@dp.callback_query(F.data == "stock")
+async def stock_callback(callback):
+    await callback.message.edit_text(
+        stock_text(),
+        parse_mode="Markdown"
+    )
 
 
-async def show_catalog(message):
-    products = load_products()
+@dp.message(Command("stock"))
+async def stock_command(message: Message):
+    await message.answer(
+        stock_text(),
+        parse_mode="Markdown"
+    )
 
-    if not products:
+
+@dp.message(Command("add"))
+async def add_product(message: Message):
+    parts = message.text.split("|")
+
+    if len(parts) != 5:
         await message.answer(
-            "📦 Сейчас актуальных товаров нет."
+            "❌ Неверный формат.\n\n"
+            "Используй:\n"
+            "/add | Название | Цена | Размер | Количество"
         )
         return
 
-    keyboard = []
+    _, name, price, size, quantity = [x.strip() for x in parts]
 
-    for product_id, product in products.items():
-        keyboard.append([
-            InlineKeyboardButton(
-                text=f"👕 {product['name']}",
-                callback_data=f"product:{product_id}"
-            )
-        ])
-
-    await message.answer(
-        "📦 <b>Актуальное наличие:</b>\n\n"
-        "Выберите товар:",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=keyboard
-        ),
-        parse_mode="HTML"
-    )
-
-
-@dp.callback_query(F.data == "catalog")
-async def catalog_button(callback: CallbackQuery):
-    await callback.answer()
-    await show_catalog(callback.message)
-
-
-@dp.callback_query(F.data.startswith("product:"))
-async def product_button(callback: CallbackQuery):
-    product_id = callback.data.split(":", 1)[1]
-
-    products = load_products()
-    product = products.get(product_id)
-
-    if not product:
-        await callback.answer("Товар больше недоступен.")
+    try:
+        quantity = int(quantity)
+    except:
+        await message.answer("❌ Количество должно быть числом.")
         return
-
-    await callback.answer()
-
-    await bot.copy_message(
-        chat_id=callback.message.chat.id,
-        from_chat_id=product["channel_id"],
-        message_id=product["message_id"]
-    )
-
-
-@dp.callback_query(F.data == "order")
-async def order_button(callback: CallbackQuery):
-    await callback.answer()
-
-    await callback.message.answer(
-        "🛒 <b>Как заказать</b>\n\n"
-        "Напишите нам название товара и желаемый размер.",
-        parse_mode="HTML"
-    )
-
-
-@dp.callback_query(F.data == "contact")
-async def contact_button(callback: CallbackQuery):
-    await callback.answer()
-
-    await callback.message.answer(
-        "📞 Для связи напишите администратору магазина."
-    )
-
-
-@dp.channel_post()
-async def channel_post(message: Message):
-    text = message.text or message.caption or ""
-
-    stock = get_stock(text)
-
-    if stock is None:
-        return
-
-    lines = text.strip().splitlines()
-
-    if not lines:
-        return
-
-    name = lines[0].strip()
 
     products = load_products()
 
-    product_id = str(abs(hash(name)))
-
-    if stock <= 0:
-        products.pop(product_id, None)
-    else:
-        products[product_id] = {
-            "name": name,
-            "stock": stock,
-            "channel_id": message.chat.id,
-            "message_id": message.message_id
-        }
+    products.append({
+        "name": name,
+        "price": price,
+        "size": size,
+        "quantity": quantity
+    })
 
     save_products(products)
 
+    await message.answer(
+        f"✅ Товар добавлен!\n\n"
+        f"👕 {name}\n"
+        f"💰 {price} ₽\n"
+        f"📏 {size}\n"
+        f"📦 {quantity} шт."
+    )
+
+
+@dp.message(Command("clear"))
+async def clear_products(message: Message):
+    save_products([])
+    await message.answer("🗑 Наличие очищено.")
+
 
 async def main():
-    print("GREMSTORE bot started")
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN не установлен!")
+
     await dp.start_polling(bot)
 
 
